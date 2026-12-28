@@ -154,6 +154,7 @@ and update the backend mapping in the same PR.
 | `gift recipient already enrolled` | The recipient is already enrolled in this course, so the gift cannot be delivered. | `409` `ALREADY_ENROLLED` |
 | `gift amount mismatch` / insufficient payment for gift | The payment provided does not cover the course price for the gifted enrollment. | `402` `PAYMENT_FAILED` |
 | `platform has reached maximum total enrollment capacity` | The platform is full; no new enrollments are accepted until a seat is released or the cap is raised. | `500` `CONTRACT_ERROR` |
+| `fee percentage cannot exceed 100` | The requested default fee exceeds the documented maximum (100 basis points). | `400` `INVALID_FEE` |
 | Any other unexpected panic | Something went wrong processing your request. | `500` `CONTRACT_ERROR` |
 
 ## Approved-token validation
