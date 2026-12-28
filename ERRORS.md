@@ -117,8 +117,10 @@ and update the backend mapping in the same PR.
 | `arbitration case already open for this dispute` | An arbitration case is already open for this course and student. | `409` `ARBITRATION_ALREADY_OPEN` |
 | `arbitration case is not open` / `arbitration case has timed out; use claim_arbitration_timeout` | This dispute is not open for resolution. | `409` `ARBITRATION_NOT_OPEN` |
 | Arbitration already resolved / not open / `arbitration case not found` | This dispute is not open for resolution. | `409` `ARBITRATION_NOT_OPEN` |
+| `arbitration case already resolved for this dispute` | An admin has already ruled on this dispute; it cannot be escalated again. | `409` `ARBITRATION_ALREADY_RESOLVED` |
+| `enrollment already refunded` (escalating a refunded enrollment) | This enrollment was refunded, so there is nothing left to dispute. | `409` `ENROLLMENT_REFUNDED` |
 | `arbitration fee not configured` | The arbitration fee has not been set for this token. | `400` `ARBITRATION_FEE_NOT_SET` |
-| `arbitration timeout has not elapsed` | The arbitration timeout period has not yet expired. | `409` `ARBITRATION_TIMEOUT_PENDING` |
+| `arbitration timeout has not elapsed` | The admins still have time to rule on this dispute; the fee cannot be reclaimed yet. | `409` `ARBITRATION_TIMEOUT_ACTIVE` |
 | `arbitration case open for this dispute` | An open arbitration case must be resolved before this action is allowed. | `409` `ARBITRATION_ALREADY_OPEN` |
 | `address is already an approver` | This address already has approver authority. | `409` `ALREADY_APPROVER` |
 | `address is not an approver` | This address does not have approver authority. | `404` `NOT_APPROVER` |
