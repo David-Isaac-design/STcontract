@@ -16411,20 +16411,106 @@ fn test_capacity_released_after_refund() {
 }
 
 // ============================================================
-// TESTS FOR ISSUES #266, #268, #276, #277
+// TESTS FOR ISSUES #280, #282, #278, #275
 // ============================================================
 
-/// Test for Issue #277: Verify that reject_course records the rejection reason
-/// and emits the proper event with all required details.
+/// Test for Issue #280: Verify that set_risk_fee_config validates that
+/// large_payment_threshold cannot be negative.
 #[test]
-fn test_reject_course_records_reason_and_emits_event() {
+#[should_panic(expected = "large_payment_threshold cannot be negative")]
+fn test_set_risk_fee_config_validates_threshold_non_negative() {
+    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    // Attempt to set risk fee config with negative threshold - should panic
+    client.set_risk_fee_config(
+        &admin,
+        &100u32,  // large_payment_surcharge_bps
+        &-1i128,  // large_payment_threshold (NEGATIVE)
+        &50u32,   // new_customer_surcharge_bps
+        &75u32,   // btc_eth_surcharge_bps
+    );
+}
+
+/// Test for Issue #280: Verify that set_risk_fee_config emits an event
+/// with all configuration parameters.
+#[test]
+fn test_set_risk_fee_config_emits_event_with_all_parameters() {
+    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let large_payment_surcharge = 200u32; // 2%
+    let large_payment_threshold = 1_000_000_000_000i128; // $100k
+    let new_customer_surcharge = 150u32; // 1.5%
+    let btc_eth_surcharge = 300u32; // 3%
+
+    // Set risk fee config
+    client.set_risk_fee_config(
+        &admin,
+        &large_payment_surcharge,
+        &large_payment_threshold,
+        &new_customer_surcharge,
+        &btc_eth_surcharge,
+    );
+
+    // Verify the config was stored correctly
+    let config = client.get_risk_fee_config();
+    assert_eq!(config.large_payment_surcharge_bps, large_payment_surcharge);
+    assert_eq!(config.large_payment_threshold, large_payment_threshold);
+    assert_eq!(config.new_customer_surcharge_bps, new_customer_surcharge);
+    assert_eq!(config.btc_eth_surcharge_bps, btc_eth_surcharge);
+
+    // Verify risk_fee_config_updated event was emitted
+    let events = env.events().all();
+    let config_event = events.iter().find(|e| {
+        if let Ok(topics) = e.topics.try_into_val(&env) {
+            let topics: soroban_sdk::Vec<Val> = topics;
+            if topics.len() >= 2 {
+                if let Ok(symbol) = topics.get(0).unwrap().try_into_val(&env) {
+                    let symbol: Symbol = symbol;
+                    return symbol == Symbol::new(&env, "risk_fee_config_updated");
+                }
+            }
+        }
+        false
+    });
+
+    assert!(
+        config_event.is_some(),
+        "risk_fee_config_updated event should be emitted"
+    );
+}
+
+/// Test for Issue #282: Verify that update_content_hash emits an event
+/// and updates the course record with the new hash.
+#[test]
+fn test_update_content_hash_emits_event_and_updates_course() {
     let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
     let client = SorobanLardContractClient::new(&env, &contract_id);
 
-    let course_id = String::from_str(&env, "COURSE-REJECT-TEST");
-    let rejection_reason = String::from_str(&env, "Course content does not meet quality standards");
+    let course_id = String::from_str(&env, "COURSE-CONTENT-HASH-TEST");
+    let initial_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let new_hash = BytesN::from_array(&env, &[2u8; 32]);
 
-    // Register a course (starts in Pending status)
+    // Register and approve course with initial hash
+    client.register_course(
+        &instructor,
+        &course_id,
+        &100_000_000, // 1 USDC
+        &token_id,
+        &0u32,
+        &None,
+        &initial_hash,
+        &soroban_sdk::Vec::new(&env),
+    );
+    client.approve_course(&admin, &course_id);
+
+    // Verify initial hash
+    let course_before = client.get_course(&course_id).unwrap();
+    assert_eq!(course_before.content_hash, initial_hash);
+
+    // Update content hash
+    client.update_content_hash(&instructor,
     client.register_course(
         &instructor,
         &course_id,
@@ -16526,17 +16612,9 @@ fn test_archive_course_refunds_active_enrollments_within_list_size() {
         &token_id,
         &admin,
         &instructor,
-        "COURSE-ARCHIVE-REFUND-TEST",
-        course_price,
-    );
+    let course_id = String::from_str(&env, "COURSE-ARCHIVE-REFUND-TEST");
 
-    // Create 3 students and enroll them
-    let student1 = Address::generate(&env);
-    let student2 = Address::generate(&env);
-    let student3 = Address::generate(&env);
-
-    token::StellarAssetClient::new(&env, &token_id).mint(&student1, &100_000_000_000);
-    token::StellarAssetClient::new(&e
+    // Register and approve course
     register_and_approve_course(
         &env,
         &client,
