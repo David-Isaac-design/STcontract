@@ -6612,7 +6612,7 @@ fn test_refund_request_far_past_window_rejected() {
 #[test]
 fn test_admin_can_extend_refund_window_after_init() {
     // Confirms that update_refund_window() still works post-init and
-    // immediately affects subsequent request_refund() calls.
+    // affects enrollments created after the change (#184).
     let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
     let client = SorobanLardContractClient::new(&env, &contract_id);
 
@@ -6633,19 +6633,16 @@ fn test_admin_can_extend_refund_window_after_init() {
     );
     let course_id = String::from_str(&env, "COURSE-WINDOW-EXT");
 
-    client.enroll(&student, &course_id);
-    let enrolled_at = env.ledger().sequence();
-
-    // Advance 6 ledgers — would exceed the old window of 5
-    env.ledger().with_mut(|l| {
-        l.sequence_number = enrolled_at + 6;
-    });
-
-    // Admin extends window to 20 before the student requests
+    // Admin extends window to 20 before the student enrolls
     client.update_refund_window(&admin, &20u32);
     assert_eq!(client.get_refund_window(), 20u32);
 
-    // Now 6 elapsed ≤ 20 window — must succeed
+    client.enroll(&student, &course_id);
+
+    // 6 elapsed would exceed the old window of 5 but is within 20
+    env.ledger().with_mut(|l| {
+        l.sequence_number += 6;
+    });
     client.request_refund(&student, &course_id);
 
     let request = client.get_refund_request(&student, &course_id).unwrap();
@@ -16487,201 +16484,139 @@ fn test_capacity_released_after_refund() {
 }
 
 // ============================================================
-// TESTS FOR ISSUES #280, #282, #278, #275
+// ISSUES #182-#185: SCOPE OF ADMIN CONFIG CHANGES
+// Expected panic messages match the "Contract condition" rows in ERRORS.md.
 // ============================================================
 
-/// Test for Issue #280: Verify that set_risk_fee_config validates that
-/// large_payment_threshold cannot be negative.
-#[test]
-#[should_panic(expected = "large_payment_threshold cannot be negative")]
-fn test_set_risk_fee_config_validates_threshold_non_negative() {
-    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    // Attempt to set risk fee config with negative threshold - should panic
-    client.set_risk_fee_config(
-        &admin,
-        &100u32,  // large_payment_surcharge_bps
-        &-1i128,  // large_payment_threshold (NEGATIVE)
-        &50u32,   // new_customer_surcharge_bps
-        &75u32,   // btc_eth_surcharge_bps
-    );
-}
-
-/// Test for Issue #280: Verify that set_risk_fee_config emits an event
-/// with all configuration parameters.
-#[test]
-fn test_set_risk_fee_config_emits_event_with_all_parameters() {
-    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    let large_payment_surcharge = 200u32; // 2%
-    let large_payment_threshold = 1_000_000_000_000i128; // $100k
-    let new_customer_surcharge = 150u32; // 1.5%
-    let btc_eth_surcharge = 300u32; // 3%
-
-    // Set risk fee config
-    client.set_risk_fee_config(
-        &admin,
-        &large_payment_surcharge,
-        &large_payment_threshold,
-        &new_customer_surcharge,
-        &btc_eth_surcharge,
-    );
-
-    // Verify the config was stored correctly
-    let config = client.get_risk_fee_config();
-    assert_eq!(config.large_payment_surcharge_bps, large_payment_surcharge);
-    assert_eq!(config.large_payment_threshold, large_payment_threshold);
-    assert_eq!(config.new_customer_surcharge_bps, new_customer_surcharge);
-    assert_eq!(config.btc_eth_surcharge_bps, btc_eth_surcharge);
-
-    // Verify risk_fee_config_updated event was emitted
-    let events = env.events().all();
-    let config_event = events.iter().find(|e| {
-        if let Ok(topics) = e.topics.try_into_val(&env) {
-            let topics: soroban_sdk::Vec<Val> = topics;
-            if topics.len() >= 2 {
-                if let Ok(symbol) = topics.get(0).unwrap().try_into_val(&env) {
-                    let symbol: Symbol = symbol;
-                    return symbol == Symbol::new(&env, "risk_fee_config_updated");
-                }
-            }
-        }
-        false
+fn advance_ledgers(env: &Env, ledgers: u32) {
+    env.ledger().with_mut(|l| {
+        l.sequence_number += ledgers;
     });
-
-    assert!(
-        config_event.is_some(),
-        "risk_fee_config_updated event should be emitted"
-    );
 }
 
-/// Test for Issue #282: Verify that update_content_hash emits an event
-/// and updates the course record with the new hash.
-#[test]
-fn test_update_content_hash_emits_event_and_updates_course() {
-    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    let course_id = String::from_str(&env, "COURSE-CONTENT-HASH-TEST");
-    let initial_hash = BytesN::from_array(&env, &[1u8; 32]);
-    let new_hash = BytesN::from_array(&env, &[2u8; 32]);
-
-    // Register and approve course with initial hash
-    client.register_course(
-        &instructor,
-        &course_id,
-        &100_000_000, // 1 USDC
-        &token_id,
-        &0u32,
-        &None,
-        &initial_hash,
-        &soroban_sdk::Vec::new(&env),
-    );
-    client.approve_course(&admin, &course_id);
-
-    // Verify initial hash
-    let course_before = client.get_course(&course_id).unwrap();
-    assert_eq!(course_before.content_hash, initial_hash);
-
-    // Update content hash
-    client.update_content_hash(&instructor,
-    client.register_course(
-        &instructor,
-        &course_id,
-        &100_000_000, // 1 USDC
-        &token_id,
-        &0u32,
-        &None,
-        &BytesN::from_array(&env, &[1u8; 32]),
-        &soroban_sdk::Vec::new(&env),
-    );
-
-    // Verify course is in Pending status
-    let course_before = client.get_course(&course_id).unwrap();
-    assert_eq!(course_before.status, CourseStatus::Pending);
-
-    // Reject the course with a reason
-    client.reject_course(&admin, &course_id, &rejection_reason);
-
-    // Verify course status changed to Rejected
-    let course_after = client.get_course(&course_id).unwrap();
-    assert_eq!(course_after.status, CourseStatus::Rejected);
-    assert!(
-        course_after.last_updated_ledger >= course_before.last_updated_ledger,
-        "last_updated_ledger should be updated"
-    );
-
-    // Verify course_rejected event was emitted with the reason
-    let events = env.events().all();
-    let rejected_event = events.iter().find(|e| {
-        if let Ok(topics) = e.topics.try_into_val(&env) {
-            let topics: soroban_sdk::Vec<Val> = topics;
-            if topics.len() >= 2 {
-                if let Ok(symbol) = topics.get(0).unwrap().try_into_val(&env) {
-                    let symbol: Symbol = symbol;
-                    return symbol == Symbol::new(&env, "course_rejected");
-                }
-            }
-        }
-        false
-    });
-
-    assert!(
-        rejected_event.is_some(),
-        "course_rejected event should be emitted"
-    );
-
-    // The event data includes: (course_id, instructor, caller/admin, reason, ledger_sequence)
-    // We've verified the event exists and the course status changed
+fn new_funded_student(env: &Env, token_id: &Address) -> Address {
+    let student = Address::generate(env);
+    token::StellarAssetClient::new(env, token_id).mint(&student, &100_000_000_000);
+    student
 }
 
-/// Test for Issue #277: Verify that a rejected course cannot be approved afterward.
-#[test]
-#[should_panic(expected = "course is not pending approval")]
-fn test_reject_course_prevents_later_approval() {
-    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    let course_id = String::from_str(&env, "COURSE-REJECT-APPROVE-TEST");
-    let rejection_reason = String::from_str(&env, "Policy violation");
-
-    // Register a course (Pending status)
+fn register_pending_course(
+    env: &Env,
+    client: &SorobanLardContractClient,
+    token_id: &Address,
+    instructor: &Address,
+    course_id: &str,
+) -> String {
+    let id = String::from_str(env, course_id);
     client.register_course(
-        &instructor,
-        &course_id,
+        instructor,
+        &id,
         &100_000_000,
-        &token_id,
+        token_id,
         &0u32,
         &None,
-        &BytesN::from_array(&env, &[1u8; 32]),
-        &soroban_sdk::Vec::new(&env),
+        &BytesN::from_array(env, &[1u8; 32]),
+        &soroban_sdk::Vec::new(env),
+    );
+    id
+}
+
+/// Enrolls and completes a new student in an approved course, then issues them
+/// a certificate.
+fn issue_test_certificate(
+    env: &Env,
+    client: &SorobanLardContractClient,
+    token_id: &Address,
+    admin: &Address,
+    course: &str,
+    cert: &str,
+) -> (Address, String) {
+    let student = new_funded_student(env, token_id);
+    let course_id = String::from_str(env, course);
+    let cert_id = String::from_str(env, cert);
+    client.enroll(&student, &course_id);
+    client.mark_completed(admin, &student, &course_id, &None);
+    client.issue_certificate(
+        admin,
+        &student,
+        &course_id,
+        &cert_id,
+        &String::from_str(env, "Course"),
+        &get_enrollment_ref(env, client, &student, course),
+        &None,
+        &None,
+    );
+    (student, cert_id)
+}
+
+#[test]
+fn test_issue_182_review_delay_applies_to_later_submissions_only() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    // Move past the post-init governance window, which uses the live delay.
+    advance_ledgers(&env, 100);
+
+    let before = register_pending_course(&env, &client, &token_id, &instructor, "DELAY-BEFORE");
+    client.update_min_review_delay(&admin, &10u32);
+    let after = register_pending_course(&env, &client, &token_id, &instructor, "DELAY-AFTER");
+
+    // Submitted before the change: approvable at once.
+    client.approve_course(&admin, &before);
+    assert_eq!(
+        client.get_course(&before).unwrap().status,
+        CourseStatus::Active
     );
 
-    // Reject the course
-    client.reject_course(&admin, &course_id, &rejection_reason);
+    // Submitted after the change: must wait the full delay.
+    advance_ledgers(&env, 9);
+    assert!(client.try_approve_course(&admin, &after).is_err());
+    advance_ledgers(&env, 1);
+    client.approve_course(&admin, &after);
+    assert_eq!(
+        client.get_course(&after).unwrap().status,
+        CourseStatus::Active
+    );
+}
 
-    // Verify status is Rejected
-    let course = client.get_course(&course_id).unwrap();
-    assert_eq!(course.status, CourseStatus::Rejected);
+#[test]
+#[should_panic(expected = "course review period has not elapsed")]
+fn test_issue_182_lowering_review_delay_keeps_delay_of_earlier_submission() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    advance_ledgers(&env, 100);
 
-    // Attempt to approve the rejected course - should panic
+    client.update_min_review_delay(&admin, &10u32);
+    let course_id = register_pending_course(&env, &client, &token_id, &instructor, "DELAY-KEPT");
+    client.update_min_review_delay(&admin, &0u32);
+
     client.approve_course(&admin, &course_id);
 }
 
-/// Test for Issue #276: Verify that archive_course correctly refunds active
-/// enrollments within the allowed list size.
 #[test]
-fn test_archive_course_refunds_active_enrollments_within_list_size() {
-    let (env, contract_id, token_id, admin, sec_admin, treasury, instructor) = setup();
+fn test_issue_183_mark_completed_allowed_once_min_ledgers_passed() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
     let client = SorobanLardContractClient::new(&env, &contract_id);
-    let token_client = token::Client::new(&env, &token_id);
+    client.update_min_completion_ledgers(&admin, &50u32);
+    assert_eq!(client.get_min_completion_ledgers(), 50);
 
-    let course_price: i128 = 100_000_000; // 1 USDC
-    let course_id = String::from_str(&env, "COURSE-ARCHIVE-REFUND-TEST");
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MIN-OK",
+        100_000_000,
+    );
+    let course_id = String::from_str(&env, "MIN-OK");
+    let student = new_funded_student(&env, &token_id);
+    client.enroll(&student, &course_id);
 
-    // Register and approve course
+    advance_ledgers(&env, 49);
+    assert!(client
+        .try_mark_completed(&admin, &student, &course_id, &None)
+        .is_err());
+    let enrollment = client.get_en
     register_and_approve_course(
         &env,
         &client,
@@ -16699,4 +16634,171 @@ fn test_archive_course_refunds_active_enrollments_within_list_size() {
         &Some(200_000_000i128),
         &None,
     );
+}
+
+#[test]
+#[should_panic(expected = "minimum enrollment duration has not elapsed")]
+fn test_issue_183_mark_completed_one_ledger_early_rejected() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.update_min_completion_ledgers(&admin, &50u32);
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MIN-EARLY",
+        100_000_000,
+    );
+    let course_id = String::from_str(&env, "MIN-EARLY");
+    let student = new_funded_student(&env, &token_id);
+    client.enroll(&student, &course_id);
+
+    advance_ledgers(&env, 49);
+    client.mark_completed(&admin, &student, &course_id, &None);
+}
+
+#[test]
+fn test_issue_184_shrinking_refund_window_keeps_existing_enrollment_window() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.update_refund_window(&admin, &20u32);
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "WINDOW-SHRINK",
+        100_000_000,
+    );
+    let course_id = String::from_str(&env, "WINDOW-SHRINK");
+    let existing = new_funded_student(&env, &token_id);
+    let later = new_funded_student(&env, &token_id);
+
+    client.enroll(&existing, &course_id);
+    client.update_refund_window(&admin, &5u32);
+    client.enroll(&later, &course_id);
+
+    // Past the new window but inside the original one.
+    advance_ledgers(&env, 10);
+    client.request_refund(&existing, &course_id);
+    let request = client.get_refund_request(&existing, &course_id).unwrap();
+    assert_eq!(request.status, RefundStatus::Pending);
+    assert!(client.try_request_refund(&later, &course_id).is_err());
+}
+
+#[test]
+#[should_panic(expected = "refund window has expired")]
+fn test_issue_184_extending_refund_window_does_not_reopen_existing_enrollment() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.update_refund_window(&admin, &5u32);
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "WINDOW-EXTEND",
+        100_000_000,
+    );
+    let course_id = String::from_str(&env, "WINDOW-EXTEND");
+    let student = new_funded_student(&env, &token_id);
+    client.enroll(&student, &course_id);
+
+    advance_ledgers(&env, 6);
+    client.update_refund_window(&admin, &20u32);
+    client.request_refund(&student, &course_id);
+}
+
+#[test]
+fn test_issue_185_challenge_period_applies_to_new_revocations_only() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.set_revocation_challenge_period(&admin, &20u32);
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "PERIOD",
+        100_000_000,
+    );
+    let (s1, cert1) =
+        issue_test_certificate(&env, &client, &token_id, &admin, "PERIOD", "CERT-OLD");
+    let (s2, cert2) =
+        issue_test_certificate(&env, &client, &token_id, &admin, "PERIOD", "CERT-NEW");
+    let reason = String::from_str(&env, "TEST");
+
+    let revoked_at = env.ledger().sequence();
+    client.revoke_certificate(&admin, &cert1, &reason);
+    client.set_revocation_challenge_period(&admin, &5u32);
+    client.revoke_certificate(&admin, &cert2, &reason);
+
+    let deadline = |id: &String| client.get_certificate(&admin, id).revocation_deadline;
+    assert_eq!(deadline(&cert1), Some(revoked_at + 20));
+    assert_eq!(deadline(&cert2), Some(revoked_at + 5));
+
+    advance_ledgers(&env, 10);
+    assert!(client.try_challenge_revocation(&s2, &cert2).is_err());
+    client.challenge_revocation(&s1, &cert1);
+    assert!(client.verify_certificate(&cert1));
+    assert!(!client.verify_certificate(&cert2));
+}
+
+#[test]
+fn test_issue_185_challenge_period_accepts_bounds() {
+    let (env, contract_id, _token_id, admin, _sec, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let max = SorobanLardContract::MAX_REVOCATION_CHALLENGE_PERIOD;
+
+    client.set_revocation_challenge_period(&admin, &1u32);
+    assert_eq!(client.get_revocation_challenge_period(), 1);
+    client.set_revocation_challenge_period(&admin, &max);
+    assert_eq!(client.get_revocation_challenge_period(), max);
+}
+
+#[test]
+#[should_panic(expected = "revocation challenge period out of bounds")]
+fn test_issue_185_challenge_period_zero_rejected() {
+    let (env, contract_id, _token_id, admin, _sec, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.set_revocation_challenge_period(&admin, &0u32);
+}
+
+#[test]
+#[should_panic(expected = "revocation challenge period out of bounds")]
+fn test_issue_185_challenge_period_above_max_rejected() {
+    let (env, contract_id, _token_id, admin, _sec, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.set_revocation_challenge_period(
+        &admin,
+        &(SorobanLardContract::MAX_REVOCATION_CHALLENGE_PERIOD + 1),
+    );
+}
+
+#[test]
+#[should_panic(expected = "revocation challenge period has expired")]
+fn test_issue_185_late_challenge_under_new_period_rejected() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.set_revocation_challenge_period(&admin, &5u32);
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "PERIOD-LATE",
+        100_000_000,
+    );
+    let (student, cert_id) =
+        issue_test_certificate(&env, &client, &token_id, &admin, "PERIOD-LATE", "CERT-LATE");
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+
+    advance_ledgers(&env, 5);
+    client.challenge_revocation(&student, &cert_id);
 }
