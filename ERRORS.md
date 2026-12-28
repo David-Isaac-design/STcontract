@@ -22,7 +22,9 @@ and update the backend mapping in the same PR.
 | Unauthorized caller (missing/invalid admin or instructor signature) (`unauthorized`, `unauthorized: requires both admin signatures`, `unauthorized: {} - caller is not admin`) | You are not allowed to perform this action. | `403` `FORBIDDEN` |
 | `invalid instructor signature` (instructor signature missing or mismatched during certificate issuance) | You are not allowed to issue this certificate; the instructor signature could not be verified. No certificate record is created and no `certificate_issued` event is emitted. | `403` `FORBIDDEN` |
 | `student is blocked` / `student is blocked and cannot proceed` / `student is blocked and cannot receive certificates` / `student is blocked and cannot request refunds` | Your account has been blocked by the platform; you cannot enroll, complete, or receive certificates. | `403` `STUDENT_BLOCKED` |
-| `instructor is frozen` | The instructor's account is frozen; this operation cannot proceed. | `403` `INSTRUCTOR_FROZEN` |
+| `instructor is frozen` | This instructor account has been frozen by the platform; the action is unavailable until it is unfrozen. | `403` `INSTRUCTOR_FROZEN` |
+| `address is already an approver` | This address already has approver authority. | `409` `APPROVER_EXISTS` |
+| `maximum number of approvers reached` | The platform already has the maximum of 10 approvers; remove one before adding another. | `409` `APPROVER_LIMIT_REACHED` |
 | `admin cannot enroll in courses` | Admin accounts cannot enroll as students. | `403` `FORBIDDEN` |
 | `admin cannot join waitlist` | Admin accounts cannot join course waitlists. | `403` `FORBIDDEN` |
 | `instructor cannot enroll in own course` | An instructor cannot enroll in a course they own. | `409` `FORBIDDEN` |

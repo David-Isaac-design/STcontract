@@ -872,6 +872,10 @@ contract_data_key! {
         /// (instructor, token) pair. Written by `withdraw_earnings()` on every
         /// successful payout. Read by `get_withdrawal_history()`.
         WithdrawalHistory(Address, Address),
+        /// Number of addresses currently holding approver authority. Absent
+        /// means zero. Maintained by `add_approver()` / `remove_approver()`
+        /// to enforce `MAX_APPROVERS`.
+        ApproverCount,
         /// Per-course instructor revenue-split configuration.
         /// Stores a `Vec<InstructorSplit>` whose `share_bps` values sum to
         /// 10 000 (100 %). When present, the instructor's enrollment share is
@@ -1012,6 +1016,11 @@ impl SorobanLardContract {
     const MAX_CATEGORIES: u32 = 10;
     /// Maximum length of a category name in characters (#165)
     const MAX_CATEGORY_LEN: u32 = 64;
+    /// Maximum number of addresses that may hold approver authority at once.
+    /// Approver flags live in instance storage, which is loaded on every
+    /// call, so the set must stay small. (#177)
+    pub(crate) const MAX_APPROVERS: u32 = 10;
+
     /// Maximum number of students that may queue on a single course waitlist
     /// at any one time. Caps the unbounded Vec walked in `join_waitlist`
     /// and `leave_waitlist` so a full waitlist cannot push those calls past
@@ -5284,6 +5293,7 @@ impl SorobanLardContract {
     /// Admin adds an approver address that can approve/reject courses.
     /// Approvers have the authority to approve and reject courses without
     /// access to treasury, fee, or admin transfer functions.
+    /// At most `MAX_APPROVERS` addresses may be approvers at the same time.
     pub fn add_approver(env: Env, admin: Address, approver: Address) {
         admin.require_auth();
         Self::require_admin(&env, &admin, "add_approver");
@@ -5301,6 +5311,18 @@ impl SorobanLardContract {
         if Self::is_approver(&env, &approver) {
             panic!("address is already an approver");
         }
+
+        let approver_count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey2::ApproverCount)
+            .unwrap_or(0);
+        if approver_count >= Self::MAX_APPROVERS {
+            panic!("maximum number of approvers reached");
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey2::ApproverCount, &(approver_count + 1));
 
         env.storage()
             .instance()
@@ -5324,6 +5346,16 @@ impl SorobanLardContract {
         env.storage()
             .instance()
             .remove(&DataKey::Approver(approver.clone()));
+
+        // Saturating: approvers added before the counter existed are uncounted.
+        let approver_count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey2::ApproverCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey2::ApproverCount, &approver_count.saturating_sub(1));
         env.events().publish(
             (Symbol::new(&env, "approver_removed"), approver.clone()),
             (approver, admin),
