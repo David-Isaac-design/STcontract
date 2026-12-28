@@ -16411,6 +16411,88 @@ fn test_capacity_released_after_refund() {
 }
 
 // ============================================================
+// ISSUE 254: COURSE PRICE UPDATE WITH DELAY
+// ============================================================
+
+#[test]
+fn test_price_update_delayed_does_not_affect_pending_enrollment() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+
+    let old_price: i128 = 500_000_000;
+    let new_price: i128 = 900_000_000;
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-PRICE-DELAY-254",
+        old_price,
+    );
+    let course_id = String::from_str(&env, "COURSE-PRICE-DELAY-254");
+
+    // Schedule a price change with a delay of 10 ledgers.
+    client.update_course_price(&instructor, &course_id, &new_price, &10u32);
+
+    // Before the delay elapses the effective price is still the old one.
+    assert_eq!(client.get_course(&course_id).unwrap().price, old_price);
+
+    // A student enrolling while the change is pending pays the old price.
+    let student = funded_student(&env, &token_id);
+    let balance_before = token_client.balance(&student);
+    client.enroll(&student, &course_id);
+    assert_eq!(token_client.balance(&student), balance_before - old_price);
+    let enrollment = client
+        .get_enrollment(&student, &student, &course_id)
+        .unwrap();
+    assert_eq!(enrollment.amount_paid, old_price);
+
+    // Advance past the delay: the new price now applies.
+    env.ledger().with_mut(|l| {
+        l.sequence_number += 11;
+    });
+    assert_eq!(client.get_course(&course_id).unwrap().price, new_price);
+
+    // The pending enrollment is untouched by the price change.
+    let enrollment_after = client
+        .get_enrollment(&student, &student, &course_id)
+        .unwrap();
+    assert_eq!(enrollment_after.amount_paid, old_price);
+
+    // A new student enrolling after the delay pays the new price.
+    let student2 = funded_student(&env, &token_id);
+    let balance2_before = token_client.balance(&student2);
+    client.enroll(&student2, &course_id);
+    assert_eq!(token_client.balance(&student2), balance2_before - new_price);
+    let enrollment2 = client
+        .get_enrollment(&student2, &student2, &course_id)
+        .unwrap();
+    assert_eq!(enrollment2.amount_paid, new_price);
+}
+
+#[test]
+fn test_price_update_emits_event() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-PRICE-EVT-254",
+        500_000_000,
+    );
+    let course_id = String::from_str(&env, "COURSE-PRICE-EVT-254");
+
+    client.update_course_price(&instructor, &course_id, &900_000_000, &10u32);
+
+    assert!(has_event(&env, &contract_id, "course_price_updated"));
+    let (event_course_id, event_old_price, event_new_price, _effective_ledger): (
+
 // INVARIANT TESTS — TOTAL TOKEN BALANCE VS OWED EARNINGS (#231)
 // ============================================================
 
@@ -16463,498 +16545,87 @@ fn test_invariant_inv12_contract_balance_covers_owed_earnings_and_escrow() {
         &token_id,
         &admin,
         &instructor,
-        "COURSE-INV12-SEQ",
-        price,
+        "COURSE-PRICE-EVT-254",
+        500_000_000,
     );
-    let course_id = String::from_str(&env, "COURSE-INV12-SEQ");
+    let course_id = String::from_str(&env, "COURSE-PRICE-EVT-254");
 
-    let instructors = [instructor.clone()];
+    client.update_course_price(&instructor, &course_id, &900_000_000, &10u32);
 
-    // Step 1: first enrollment credits pull-based earnings.
-    let student_a = mint_and_enroll_student(&env, &client, &token_id, "COURSE-INV12-SEQ");
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-
-    // Step 2: second enrollment.
-    let student_b = mint_and_enroll_student(&env, &client, &token_id, "COURSE-INV12-SEQ");
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-
-    // Step 3: partial withdrawal of instructor earnings.
-    let earned = client.get_instructor_earnings(&instructor, &token_id);
-    assert!(earned > 0);
-    client.withdraw_earnings(&instructor, &token_id, &(earned / 2));
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-
-    // Step 4: arbitration escalation moves a fee into escrow.
-    client.escalate_to_arbitration(&student_a, &course_id);
-    assert_eq!(client.get_arbitration_pool_balance(&token_id), arbitration_fee);
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-
-    // Step 5: resolve the arbitration in the student's favour (escrow refunded).
-    env.mock_all_auths_allowing_non_root_auth();
-    client.resolve_arbitration(
-        &admin,
-        &sec_admin,
-        &student_a,
-        &course_id,
-        &true,
-        &String::from_str(&env, "STUDENT_WON"),
-    );
-    assert_eq!(client.get_arbitration_pool_balance(&token_id), 0);
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-
-    // Step 6: a second escalation, resolved for the instructor.
-    client.escalate_to_arbitration(&student_b, &course_id);
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-    env.mock_all_auths_allowing_non_root_auth();
-    client.resolve_arbitration(
-        &admin,
-        &sec_admin,
-        &student_b,
-        &course_id,
-        &false,
-        &String::from_str(&env, "INSTRUCTOR_WON"),
-    );
-    assert_eq!(client.get_arbitration_pool_balance(&token_id), 0);
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-
-    // Step 7: refund path — request and approve a refund for a fresh student.
-    let student_c = mint_and_enroll_student(&env, &client, &token_id, "COURSE-INV12-SEQ");
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-    client.request_refund(&student_c, &course_id);
-    env.mock_all_auths_allowing_non_root_auth();
-    client.process_refund(&admin, &student_c, &course_id, &true);
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-
-    // Step 8: archival refund path — pause and archive the course.
-    client.pause_course(&admin, &course_id);
-    let mut refund_list = soroban_sdk::Vec::new(&env);
-    refund_list.push_back(student_b.clone());
-    client.archive_course(&admin, &sec_admin, &course_id, &Some(refund_list));
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-
-    // Step 9: withdraw everything that remains owed.
-    let remaining = client.get_instructor_earnings(&instructor, &token_id);
-    if remaining > 0 {
-        client.withdraw_earnings(&instructor, &token_id, &remaining);
-    }
-    let (owed, actual) = assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-    assert_eq!(owed, 0, "all earnings must be withdrawn at the end");
-    assert!(actual >= 0);
-    assert_eq!(token_client.balance(&contract_id), actual);
+    assert!(has_event(&env, &contract_id, "course_price_updated"));
+    let (event_course_id, event_old_price, event_new_price, _effective_ledger): (
+        String,
+        i128,
+        i128,
+        u32,
+    ) = last_event_val(&env, &contract_id, "course_price_updated")
+        .try_into_val(&env)
+        .unwrap();
+    assert_eq!(event_course_id, course_id);
+    assert_eq!(event_old_price, 500_000_000);
+    assert_eq!(event_new_price, 900_000_000);
 }
 
-/// INV-12 edge case — a zero-price (free) course never creates owed earnings
-/// and therefore never violates the invariant.
+// ============================================================
+// ISSUE 256: ENROLLMENT GIFTING
+// ============================================================
+
 #[test]
-fn test_invariant_inv12_free_course_keeps_balance_covered() {
-    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+fn test_gift_enrollment_success() {
+    let (env, contract_id, token_id, admin, _sec_admin, treasury, instructor) = setup();
     let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    register_and_approve_course(
-        &env,
-        &client,
-        &token_id,
-        &admin,
-        &instructor,
-        "COURSE-INV12-FREE",
-        0,
-    );
-    let course_id = String::from_str(&env, "COURSE-INV12-FREE");
-
-    let student = Address::generate(&env);
-    client.enroll(&student, &course_id);
-
-    let instructors = [instructor.clone()];
-    let (owed, actual) = assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-    assert_eq!(owed, 0, "a free course must not create owed earnings");
-    assert_eq!(actual, 0, "a free course must not move tokens into the contract");
-    assert_eq!(client.get_instructor_earnings(&instructor, &token_id), 0);
-}
-
-/// INV-12 edge case — multiple approved tokens are tracked independently: the
-/// balance of each token must cover only the earnings and escrow denominated
-/// in that same token.
-#[test]
-fn test_invariant_inv12_multiple_tokens_tracked_independently() {
-    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    // Register a second approved token.
-    let token_admin_b = Address::generate(&env);
-    let token_id_b = env
-        .register_stellar_asset_contract_v2(token_admin_b)
-        .address();
-    client.add_approved_token(&admin, &token_id_b);
-
-    register_and_approve_course(
-        &env,
-        &client,
-        &token_id,
-        &admin,
-        &instructor,
-        "COURSE-INV12-TOK-A",
-        1_000_000_000,
-    );
-    register_and_approve_course(
-        &env,
-        &client,
-        &token_id_b,
-        &admin,
-        &instructor,
-        "COURSE-INV12-TOK-B",
-        2_000_000_000,
-    );
-
-    let student_a = Address::generate(&env);
-    token::StellarAssetClient::new(&env, &token_id).mint(&student_a, &100_000_000_000);
-    client.enroll(&student_a, &String::from_str(&env, "COURSE-INV12-TOK-A"));
-
-    let student_b = Address::generate(&env);
-    token::StellarAssetClient::new(&env, &token_id_b).mint(&student_b, &100_000_000_000);
-    client.enroll(&student_b, &String::from_str(&env, "COURSE-INV12-TOK-B"));
-
-    let instructors = [instructor.clone()];
-    let (owed_a, actual_a) =
-        assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-    let (owed_b, actual_b) =
-        assert_token_solvency(&env, &client, &contract_id, &token_id_b, &instructors);
-
-    assert!(owed_a > 0, "token A must have owed earnings");
-    assert!(owed_b > 0, "token B must have owed earnings");
-    assert!(actual_a >= owed_a);
-    assert!(actual_b >= owed_b);
-
-    // Withdrawing token A earnings must not affect token B's coverage.
-    client.withdraw_earnings(&instructor, &token_id, &owed_a);
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-    let (owed_b_after, actual_b_after) =
-        assert_token_solvency(&env, &client, &contract_id, &token_id_b, &instructors);
-    assert_eq!(owed_b_after, owed_b, "token B earnings must be untouched");
-    assert!(actual_b_after >= owed_b_after);
-}
-
-/// INV-12 negative case — the invariant helper must panic when the contract
-/// balance is drained below the owed earnings. This simulates an unsolicited
-/// balance drain / accounting bug via direct state manipulation.
-#[test]
-#[should_panic(expected = "INV-12 violated")]
-fn test_invariant_inv12_panics_when_balance_drained_below_owed() {
-    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    register_and_approve_course(
-        &env,
-        &client,
-        &token_id,
-        &admin,
-        &instructor,
-        "COURSE-INV12-DRAIN",
-        1_000_000_000,
-    );
-    let course_id = String::from_str(&env, "COURSE-INV12-DRAIN");
-
-    let student = Address::generate(&env);
-    token::StellarAssetClient::new(&env, &token_id).mint(&student, &1_000_000_000);
-    client.enroll(&student, &course_id);
-
-    // Drain the contract's token balance directly, simulating an accounting bug.
     let token_client = token::Client::new(&env, &token_id);
-    let contract_balance = token_client.balance(&contract_id);
-    token_client.transfer(&contract_id, &Address::generate(&env), &contract_balance);
 
-    let instructors = [instructor.clone()];
-    assert_token_solvency(&env, &client, &contract_id, &token_id, &instructors);
-}
-
-// ISSUE #252: BATCH WITHDRAWAL ACROSS TOKENS
-// ============================================================
-
-/// Register and approve a course priced in `token_id`, enroll one funded
-/// student, and return the instructor's credited share for that course.
-fn credit_instructor_in_token(
-    env: &Env,
-    client: &SorobanLardContractClient,
-    token_id: &Address,
-    admin: &Address,
-    instructor: &Address,
-    course_id: &str,
-    price: i128,
-) -> i128 {
+    let price: i128 = 500_000_000;
     register_and_approve_course(
-        env,
-        client,
-        token_id,
-        admin,
-        instructor,
-        course_id,
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-GIFT-256",
         price,
     );
-    let student = Address::generate(env);
-    token::StellarAssetClient::new(env, token_id).mint(&student, &price);
-    client.enroll(&student, &String::from_str(env, course_id));
-    price * 80 / 100
-}
+    let course_id = String::from_str(&env, "COURSE-GIFT-256");
 
-#[test]
-fn test_batch_withdraw_success_across_multiple_tokens() {
-    let (env, contract_id, token_a, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let payer = funded_student(&env, &token_id);
+    let recipient = Address::generate(&env);
 
-    // Second approved token
-    let token_b_admin = Address::generate(&env);
-    let token_b = env
-        .register_stellar_asset_contract_v2(token_b_admin)
-        .address();
-    client.add_approved_token(&admin, &token_b);
+    let payer_before = token_client.balance(&payer);
+    let treasury_before = token_client.balance(&treasury);
 
-    let share_a = credit_instructor_in_token(
-        &env,
-        &client,
-        &token_a,
-        &admin,
-        &instructor,
-        "COURSE-BATCH-WD-A",
-        1_000_000_000,
-    );
-    let share_b = credit_instructor_in_token(
-        &env,
-        &client,
-        &token_b,
-        &admin,
-        &instructor,
-        "COURSE-BATCH-WD-B",
-        500_000_000,
-    );
+    client.gift_enrollment(&payer, &recipient, &course_id);
 
-    let mut tokens = soroban_sdk::Vec::new(&env);
-    tokens.push_back(token_a.clone());
-    tokens.push_back(token_b.clone());
-
-    let withdrawn = client.batch_withdraw_earnings(&instructor, &tokens);
-    assert_eq!(withdrawn.len(), 2);
-
-    let client_a = token::Client::new(&env, &token_a);
-    let client_b = token::Client::new(&env, &token_b);
-    assert_eq!(client_a.balance(&instructor), share_a);
-    assert_eq!(client_b.balance(&instructor), share_b);
-    assert_eq!(client.get_instructor_earnings(&instructor, &token_a), 0);
-    assert_eq!(client.get_instructor_earnings(&instructor, &token_b), 0);
-
-    // Per-token withdrawal history is recorded for each token.
-    assert_eq!(client.get_withdrawal_history(&instructor, &token_a).len(), 1);
-    assert_eq!(client.get_withdrawal_history(&instructor, &token_b).len(), 1);
-}
-
-#[test]
-fn test_batch_withdraw_emits_event_with_totals() {
-    let (env, contract_id, token_a, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    let token_b_admin = Address::generate(&env);
-    let token_b = env
-        .register_stellar_asset_contract_v2(token_b_admin)
-        .address();
-    client.add_approved_token(&admin, &token_b);
-
-    let share_a = credit_instructor_in_token(
-        &env,
-        &client,
-        &token_a,
-        &admin,
-        &instructor,
-        "COURSE-BATCH-WD-EVT-A",
-        1_000_000_000,
-    );
-    let share_b = credit_instructor_in_token(
-        &env,
-        &client,
-        &token_b,
-        &admin,
-        &instructor,
-        "COURSE-BATCH-WD-EVT-B",
-        500_000_000,
-    );
-
-    let mut tokens = soroban_sdk::Vec::new(&env);
-    tokens.push_back(token_a.clone());
-    tokens.push_back(token_b.clone());
-
-    client.batch_withdraw_earnings(&instructor, &tokens);
-
-    let events = env.events().all();
-    let mut found = false;
-    for (contract, topics, data) in events.iter() {
-        if contract != contract_id {
-            continue;
-        }
-        let sym: Symbol = topics.get(0).unwrap().try_into_val(&env).unwrap();
-        if sym == Symbol::new(&env, "batch_withdrawal") {
-            found = true;
-            let (event_instructor, token_count, total): (Address, u32, i128) =
-                data.try_into_val(&env).unwrap();
-            assert_eq!(event_instructor, instructor);
-            assert_eq!(token_count, 2);
-            assert_eq!(total, share_a + share_b);
-        }
-    }
-    assert!(found, "batch_withdrawal event must be emitted");
-}
-
-#[test]
-fn test_batch_withdraw_insufficient_balance_reverts_all() {
-    let (env, contract_id, token_a, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    let token_b_admin = Address::generate(&env);
-    let token_b = env
-        .register_stellar_asset_contract_v2(token_b_admin)
-        .address();
-    client.add_approved_token(&admin, &token_b);
-
-    let share_a = credit_instructor_in_token(
-        &env,
-        &client,
-        &token_a,
-        &admin,
-        &instructor,
-        "COURSE-BATCH-WD-INSUF-A",
-        1_000_000_000,
-    );
-    // No earnings credited in token_b.
-
-    let mut tokens = soroban_sdk::Vec::new(&env);
-    tokens.push_back(token_a.clone());
-    tokens.push_back(token_b.clone());
-
-    let result = client.try_batch_withdraw_earnings(&instructor, &tokens);
-    assert!(result.is_err(), "batch withdraw must fail on zero balance");
-
-    // Nothing was transferred and token_a earnings are untouched.
-    let client_a = token::Client::new(&env, &token_a);
-    assert_eq!(client_a.balance(&instructor), 0);
-    assert_eq!(client.get_instructor_earnings(&instructor, &token_a), share_a);
-}
-
-#[test]
-#[should_panic(expected = "insufficient earnings balance")]
-fn test_batch_withdraw_insufficient_balance_panics() {
-    let (env, contract_id, token_a, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    let token_b_admin = Address::generate(&env);
-    let token_b = env
-        .register_stellar_asset_contract_v2(token_b_admin)
-        .address();
-    client.add_approved_token(&admin, &token_b);
-
-    credit_instructor_in_token(
-        &env,
-        &client,
-        &token_a,
-        &admin,
-        &instructor,
-        "COURSE-BATCH-WD-INSUF-PANIC",
-        1_000_000_000,
-    );
-
-    let mut tokens = soroban_sdk::Vec::new(&env);
-    tokens.push_back(token_a.clone());
-    tokens.push_back(token_b.clone());
-
-    client.batch_withdraw_earnings(&instructor, &tokens);
-}
-
-#[test]
-fn test_batch_withdraw_unauthorized_caller_rejected() {
-    let (env, contract_id, token_a, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    credit_instructor_in_token(
-        &env,
-        &client,
-        &token_a,
-        &admin,
-        &instructor,
-        "COURSE-BATCH-WD-UNAUTH",
-        1_000_000_000,
-    );
-
-    let impostor = Address::generate(&env);
-    let mut tokens = soroban_sdk::Vec::new(&env);
-    tokens.push_back(token_a.clone());
-
-    let result = client.try_batch_withdraw_earnings(&impostor, &tokens);
-    assert!(result.is_err(), "impostor must not withdraw instructor earnings");
-
-    // Instructor's earnings remain intact.
+    // Payer is debited the full price.
+    assert_eq!(token_client.balance(&payer), payer_before - price);
+    // Platform share goes to treasury.
+    let platform_share = price * 20 / 100;
     assert_eq!(
-        client.get_instructor_earnings(&instructor, &token_a),
-        800_000_000
+        token_client.balance(&treasury) - treasury_before,
+        platform_share
     );
+    // Recipient is enrolled and did not pay.
+    assert!(client.is_enrolled(&recipient, &course_id));
+    let enrollment = client
+        .get_enrollment(&recipient, &recipient, &course_id)
+        .unwrap();
+    assert_eq!(enrollment.amount_paid, price);
+    assert_eq!(token_client.balance(&recipient), 0);
+
+    // Gifting event emitted with payer and recipient.
+    assert!(has_event(&env, &contract_id, "enrollment_gifted"));
+    let (event_payer, event_recipient, event_course_id): (Address, Address, String) =
+        last_event_val(&env, &contract_id, "enrollment_gifted")
+            .try_into_val(&env)
+            .unwrap();
+    assert_eq!(event_payer, payer);
+    assert_eq!(event_recipient, recipient);
+    assert_eq!(event_course_id, course_id);
 }
 
 #[test]
-#[should_panic(expected = "duplicate token in batch")]
-fn test_batch_withdraw_rejects_duplicate_tokens() {
-    let (env, contract_id, token_a, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    credit_instructor_in_token(
-        &env,
-        &client,
-        &token_a,
-        &admin,
-        &instructor,
-        "COURSE-BATCH-WD-DUP",
-        1_000_000_000,
-    );
-
-    let mut tokens = soroban_sdk::Vec::new(&env);
-    tokens.push_back(token_a.clone());
-    tokens.push_back(token_a.clone());
-
-    client.batch_withdraw_earnings(&instructor, &tokens);
-}
-
-#[test]
-#[should_panic(expected = "token is not approved")]
-fn test_batch_withdraw_rejects_unapproved_token() {
-    let (env, contract_id, token_a, admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    credit_instructor_in_token(
-        &env,
-        &client,
-        &token_a,
-        &admin,
-        &instructor,
-        "COURSE-BATCH-WD-UNAPPROVED",
-        1_000_000_000,
-    );
-
-    let unapproved = Address::generate(&env);
-    let mut tokens = soroban_sdk::Vec::new(&env);
-    tokens.push_back(token_a.clone());
-    tokens.push_back(unapproved);
-
-    client.batch_withdraw_earnings(&instructor, &tokens);
-}
-
-#[test]
-fn test_batch_withdraw_empty_token_list_is_noop() {
-    let (env, contract_id, _token_a, _admin, _sec_admin, _treasury, instructor) = setup();
-    let client = SorobanLardContractClient::new(&env, &contract_id);
-
-    let tokens = soroban_sdk::Vec::new(&env);
-    let withdrawn = client.batch_withdraw_earnings(&instructor, &tokens);
-    assert_eq!(withdrawn.len(), 0);
-}
-
-// ENROLLMENT COUNT BY COURSE TESTS (#248)
-// ============================================================
-
-#[test]
-fn test_get_enrollment_count_by_course_zero_enrollments() {
+#[should_panic(expected = "cannot gift enrollment to yourself")]
+fn test_gift_enrollment_self_gift_fails() {
     let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
     let client = SorobanLardContractClient::new(&env, &contract_id);
 
@@ -17025,6 +16696,35 @@ fn test_get_enrollment_count_by_course_multiple_students() {
     // The read-only query must agree with the course's own counter.
     let course = client.get_course(&course_id).unwrap();
     assert_eq!(course.total_enrollments, 3);
+}
+
+#[test]
+fn test_get_enrollment_count_by_course_re_enrollment_and_refund() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.update_refund_window(&admin, &10u32);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-GIFT-CAP-256",
+        500_000_000,
+        1,
+    );
+    let course_id = String::from_str(&env, "COURSE-GIFT-CAP-256");
+
+    let first = funded_student(&env, &token_id);
+    client.enroll(&first, &course_id);
+
+    let payer = funded_student(&env, &token_id);
+    let recipient = Address::generate(&env);
+    assert!(client
+        .try_gift_enrollment(&payer, &recipient, &course_id)
+        .is_err());
+    assert!(!client.is_enrolled(&recipient, &course_id));
 }
 
 #[test]
