@@ -99,6 +99,7 @@ and update the backend mapping in the same PR.
 | `cannot issue certificate for refunded enrollment` | Certificates cannot be issued for enrollments that were refunded. | `409` `ENROLLMENT_REFUNDED` |
 | `course instructor reference mismatch` / `course instructor reference not found` | The instructor attached to this certificate does not match the course record. | `409` `INSTRUCTOR_MISMATCH` |
 | Certificate revoked / `certificate has no pending revocation to challenge` | This certificate has been revoked and is no longer valid. | `410` `CERTIFICATE_REVOKED` |
+| `certificate is already revoked` | This certificate has already been revoked; the original revocation details are kept. | `409` `CERTIFICATE_ALREADY_REVOKED` |
 | `revocation challenge period has expired` | The window to challenge this certificate revocation has closed. | `410` `CHALLENGE_EXPIRED` |
 | `only the certificate holder may challenge a revocation` | Only the student named on the certificate may challenge a revocation. | `403` `FORBIDDEN` |
 | `refund request already exists` | A refund request is already open for this enrollment. | `409` `REFUND_EXISTS` |
