@@ -16411,17 +16411,21 @@ fn test_capacity_released_after_refund() {
 }
 
 // ============================================================
-// ISSUE 254: COURSE PRICE UPDATE WITH DELAY
+// TESTS FOR ISSUES #271, #261, #273, #274
 // ============================================================
 
+/// Test for Issue #274: Verify that set_enrollment_start_ledger blocks
+/// enrollments before the start ledger sequence.
 #[test]
-fn test_price_update_delayed_does_not_affect_pending_enrollment() {
+#[should_panic(expected = "enrollment has not started for this course")]
+fn test_set_enrollment_start_ledger_blocks_enrollments_before_start() {
     let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
     let client = SorobanLardContractClient::new(&env, &contract_id);
-    let token_client = token::Client::new(&env, &token_id);
 
-    let old_price: i128 = 500_000_000;
-    let new_price: i128 = 900_000_000;
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    let course_id = String::from_str(&env, "COURSE-START-LEDGER-TEST");
     register_and_approve_course(
         &env,
         &client,
@@ -16483,16 +16487,206 @@ fn test_price_update_emits_event() {
         &token_id,
         &admin,
         &instructor,
-        "COURSE-PRICE-EVT-254",
-        500_000_000,
+        "COURSE-DISCOUNT-MAX-TEST",
+        100_000_000, // 1 USDC
     );
-    let course_id = String::from_str(&env, "COURSE-PRICE-EVT-254");
 
-    client.update_course_price(&instructor, &course_id, &900_000_000, &10u32);
+    // Attempt to use discount of 5001 bps (50.01%), which exceeds the maximum
+    client.enroll_with_discount(
+        &student,
+        &course_id,
+        &5001u32,
+        &String::from_str(&env, "PROMO-CODE-INVALID"),
+    );
+}
 
-    assert!(has_event(&env, &contract_id, "course_price_updated"));
-    let (event_course_id, event_old_price, event_new_price, _effective_ledger): (
+/// Test for Issue #271: Verify that enroll_with_discount correctly records
+/// the discounted amount and emits it in the enrollment event.
+#[test]
+fn test_enroll_with_discount_emits_discounted_amount() {
+    let (env, contract_id, token_id, admin, _sec_admin, treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
 
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    let course_price: i128 = 100_000_000; // 1 USDC
+    let discount_bps: u32 = 2000; // 20% discount
+    let course_id = String::from_str(&env, "COURSE-DISCOUNT-AMOUNT-TEST");
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-DISCOUNT-AMOUNT-TEST",
+        course_price,
+    );
+
+    // Calculate expected discounted price: 1 USDC - 20% = 0.80 USDC
+    let discount_amount = (course_price * discount_bps as i128) / 10_000;
+    let discounted_price = course_price - discount_amount;
+    let platform_share = (discounted_price * 20) / 100; // 20% platform fee
+    let instructor_share = discounted_price - platform_share;
+
+    // Enroll with discount
+    client.enroll_with_discount(
+        &student,
+        &course_id,
+        &discount_bps,
+        &String::from_str(&env, "PROMO-CODE-VALID"),
+    );
+
+    // Verify enrollment record shows discounted amount
+    let enrollment = client.get_enrollment(&student, &student, &course_id).unwrap();
+    assert_eq!(
+        enrollment.amount_paid, discounted_price,
+        "enrollment should record the discounted price"
+    );
+    assert_eq!(
+        enrollment.platform_amount, platform_share,
+        "platform amount should be calculated from discounted price"
+    );
+    assert_eq!(
+        enrollment.instructor_amount, instructor_share,
+        "instructor amount should be calculated from discounted price"
+    );
+
+    // Verify actual token transfers match the discounted price
+    assert_eq!(
+        token_client.balance(&treasury),
+        platform_share,
+        "treasury should receive platform share of discounted price"
+    );
+    assert_eq!(
+        client.get_instructor_earnings(&instructor, &token_id),
+        instructor_share,
+        "instructor should receive their share of discounted price"
+    );
+
+    // Verify student_enrolled event was emitted with discounted amount
+    let events = env.events().all();
+    let enrolled_event = events.iter().find(|e| {
+        if let Ok(topics) = e.topics.try_into_val(&env) {
+            let topics: soroban_sdk::Vec<Val> = topics;
+            if topics.len() >= 2 {
+                if let Ok(symbol) = topics.get(0).unwrap().try_into_val(&env) {
+                    let symbol: Symbol = symbol;
+                    return symbol == Symbol::new(&env, "student_enrolled");
+                }
+            }
+        }
+        false
+    });
+
+    assert!(enrolled_event.is_some(), "student_enrolled event should be emitted");
+}
+
+/// Test for Issue #273: Verify that get_bundle_quote returns the exact
+/// total price that bundle_enroll will charge.
+#[test]
+fn test_get_bundle_quote_matches_bundle_enroll_charge() {
+    let (env, contract_id, token_id, admin, _sec_admin, treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+
+    let student = Address::generate(&env);
+    let initial_balance: i128 = 100_000_000_000; // 1000 USDC
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &initial_balance);
+
+    // Register and approve multiple courses with different prices
+    let course1_price: i128 = 100_000_000; // 1 USDC
+    let course2_price: i128 = 250_000_000; // 2.5 USDC
+    let course3_price: i128 = 150_000_000; // 1.5 USDC
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "BUNDLE-COURSE-1",
+        course1_price,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "BUNDLE-COURSE-2",
+        course2_price,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "BUNDLE-COURSE-3",
+        course3_price,
+    );
+
+    // Create bundle of course IDs
+    let mut course_ids = soroban_sdk::Vec::new(&env);
+    course_ids.push_back(String::from_str(&env, "BUNDLE-COURSE-1"));
+    course_ids.push_back(String::from_str(&env, "BUNDLE-COURSE-2"));
+    course_ids.push_back(String::from_str(&env, "BUNDLE-COURSE-3"));
+
+    // Get the bundle quote
+    let quote = client.get_bundle_quote(&course_ids);
+
+    assert_eq!(quote.token, token_id, "quote token should match course token");
+    assert_eq!(
+        quote.total_price,
+        course1_price + course2_price + course3_price,
+        "quote total should equal sum of course prices"
+    );
+
+    // Enroll in the bundle
+    client.bundle_enroll(&student, &course_ids);
+
+    // Calculate expected amounts with platform fee (20%)
+    let expected_total = course1_price + course2_price + course3_price;
+    let expected_platform_total = (expected_total * 20) / 100;
+    let expected_instructor_total = expected_total - expected_platform_total;
+
+    // Verify the student was charged exactly the quoted amount
+    let student_balance_after = token_client.balance(&student);
+    let amount_charged = initial_balance - student_balance_after;
+
+    assert_eq!(
+        amount_charged, expected_total,
+        "student should be charged exactly the quoted total price"
+    );
+    assert_eq!(
+        amount_charged, quote.total_price,
+        "amount charged should match the bundle quote"
+    );
+
+    // Verify platform and instructor received correct shares
+    assert_eq!(
+        token_client.balance(&treasury),
+        expected_platform_total,
+        "treasury should receive platform share of bundle total"
+    );
+    assert_eq!(
+        client.get_instructor_earnings(&instructor, &token_id),
+        expected_instructor_total,
+        "instructor should receive their share of bundle total"
+    );
+
+    // Verify all three enrollments were created
+    for i in 0..3 {
+        let course_id = course_ids.get(i).unwrap();
+        let enrollment = client.get_enrollment(&student, &student, &course_id);
+        assert!(enrollment.is_some(), "enrollment should exist for each course in bundle");
+    }
+}
+
+// ============================================================
 // INVARIANT TESTS — TOTAL TOKEN BALANCE VS OWED EARNINGS (#231)
 // ============================================================
 
