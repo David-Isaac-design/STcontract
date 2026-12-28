@@ -98,6 +98,12 @@ An authorized admin `issue_certificate` call with a missing or mismatched instru
 For every approved token, the contract's token balance is never less than the sum of unwithdrawn instructor earnings plus escrow held for open arbitration cases: `token.balance(contract) >= Σ_instructors InstructorEarnings(instructor, token) + Σ_open_cases fee_paid`. Earnings are credited only after the student → contract transfer lands, debits happen before the contract → recipient transfer, and arbitration fees are held 1:1 while a case is open. The only known way to break this is `withdraw_tokens`, which can sweep earnings-backed funds (see F4 / FU-1 in the audit model below).
 - Enforced in: `credit_instructor_earnings`, `debit_instructor_earnings`, `withdraw_earnings`, `process_refund`, `archive_course`, `escalate_to_arbitration`, `resolve_arbitration`
 - Tests: `test_invariant_inv15_contract_balance_covers_owed_earnings_and_escrow`
+
+### INV-16 — Archived courses accept no enrollments
+An archived course cannot accept a new enrollment, even though its record remains readable during the archive cooldown.
+- Enforced in: `validate_enrollment` / `enroll_internal`
+- Tests: `test_invariant_inv15_archived_courses_accept_no_enrollment`
+
 ## Detailed audit model
 
 This is the list of financial and state-machine invariants the SorobanLard

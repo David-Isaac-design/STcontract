@@ -47,6 +47,7 @@ All functions are in [`contracts/sorobanlard/src/lib.rs`](contracts/sorobanlard/
   - **Reviewed for #231:** `debit_instructor_earnings` runs before the transfer and the balance drops by exactly the amount paid. The new solvency invariant (`INV-10`) re-checks the contract balance against total owed earnings after each withdrawal, so a drift is caught immediately. No violation found.
 - [ ] Storage is updated before the outgoing token transfer (checks-effects-interactions).
 - [ ] A frozen instructor's ability to withdraw is an explicit, documented decision.
+- [x] **[High]** Fee-on-transfer tokens are rejected for inbound enrollment payments by the balance-delta check, but outbound withdrawals can deliver less than the amount debited. Approve only standard, fee-free SAC-style tokens. — #235
 
 ### 1.7 Total token balance vs. owed earnings — `assert_contract_solvency`, `get_total_owed_earnings`
 - [x] The contract's token balance is never less than the sum of unwithdrawn `InstructorEarnings` plus open arbitration `fee_paid`. — INV-10, #231
