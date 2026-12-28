@@ -65,7 +65,7 @@ and update the backend mapping in the same PR.
 | `invalid token: balance() call failed` | This token does not implement the expected SAC interface, so it cannot be accepted. | `400` `INVALID_TOKEN` |
 | `invalid token: balance() returned a negative amount` | This token reported an invalid balance and cannot be accepted. | `400` `INVALID_TOKEN` |
 | Insufficient balance / transfer failure during enrollment | Payment could not be completed; no enrollment was created. | `402` `PAYMENT_FAILED` |
-| `already enrolled in this course` / Enrollment already exists | You are already enrolled in this course. | `409` `ALREADY_ENROLLED` |
+| Enrollment already exists / `already enrolled in this course` | You are already enrolled in this course. | `409` `ALREADY_ENROLLED` |
 | `duplicate course in batch` / `duplicate course in bundle` | The same course appears more than once in this request. | `400` `DUPLICATE_COURSE` |
 | `course list cannot be empty` | At least one course ID is required. | `400` `EMPTY_COURSE_LIST` |
 | `batch size N exceeds maximum allowed M` / `bundle size N exceeds maximum allowed M` | The batch or bundle contains more courses than the allowed maximum (50). | `400` `BATCH_TOO_LARGE` |
@@ -109,6 +109,7 @@ and update the backend mapping in the same PR.
 | `refund request pending for this dispute` | A refund request is already open; resolve it before escalating to arbitration. | `409` `REFUND_PENDING` |
 | Insufficient instructor earnings for refund / `insufficient instructor earnings for refund` | The refund cannot be processed because instructor funds are unavailable. | `409` `REFUND_UNAVAILABLE` |
 | `insufficient earnings balance` | The instructor does not have enough credited earnings to cover this withdrawal. | `409` `INSUFFICIENT_EARNINGS` |
+| `withdraw_tokens: amount exceeds recoverable balance` | The amount includes funds owed to instructors and cannot be recovered. | `409` `AMOUNT_NOT_RECOVERABLE` |
 | `batch withdrawal requires at least one token` | A batch withdrawal must include at least one token and amount. | `400` `EMPTY_BATCH_WITHDRAWAL` |
 | `duplicate token in batch withdrawal` | The same token was listed more than once in the batch withdrawal; list each token only once. | `400` `DUPLICATE_BATCH_TOKEN` |
 | `batch withdrawal amount must be positive` | Every amount in a batch withdrawal must be greater than zero. | `400` `INVALID_WITHDRAWAL_AMOUNT` |

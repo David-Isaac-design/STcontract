@@ -26,6 +26,9 @@ Convention:
 
 ### Added
 
+- `withdraw_tokens` only recovers tokens not owed to instructors (#189).
+- Refund window, exact refund amount and zero-balance withdrawal tests (#186,
+  #187, #188).
 - Config changes no longer apply retroactively (#182, #184): courses keep the
   review delay in force at registration and enrollments keep the refund window
   in force at enrollment. Records created before this change use the live value.
